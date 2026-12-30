@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/botnick/telegram-media-downloader/core-service/internal/telegram"
 )
 
 func importReq(t *testing.T, a *App, token, method, path, body string) (int, string) {
@@ -248,5 +250,75 @@ func TestImportScanValidation(t *testing.T) {
 	}
 	if code, _ := importReq(t, a, token, "POST", "/api/import/apply", `{"mode":"copy","matched":true}`); code != 409 {
 		t.Fatalf("apply without scan = %d", code)
+	}
+}
+
+func TestImportTopicFolders(t *testing.T) {
+	for _, tc := range []struct {
+		name, global, override, mode string
+		forum                        bool
+		want                         []string
+	}{
+		{"topic first", "chat_topic_type", "", importModeCopy, true, []string{"Cats (5)/videos", "Cats (6)/videos", "General (1)/videos", "Topic (9)/videos"}},
+		{"type first override", "chat_type", "chat_type_topic", importModeMove, true, []string{"videos/Cats (5)", "videos/Cats (6)", "videos/General (1)", "videos/Topic (9)"}},
+		{"flat override", "chat_topic_type", "chat_type", importModeCopy, true, []string{"videos", "videos", "videos", "videos"}},
+		{"ordinary chat", "chat_topic_type", "", importModeCopy, false, []string{"videos", "videos", "videos", "videos"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, token := archiveTestApp(t, false)
+			cfg, err := a.config.Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg["download"].(map[string]any)["folderLayout"] = tc.global
+			if tc.override != "" {
+				configuredGroups(cfg)[archiveGroup]["folderLayout"] = tc.override
+			}
+			if err := a.config.Save(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			a.topicListerOverride = func(context.Context, string, string) ([]telegram.ForumTopic, error) {
+				if !tc.forum {
+					return nil, nil
+				}
+				return []telegram.ForumTopic{{ID: 1, Name: "General"}, {ID: 5, Name: "Cats"}, {ID: 6, Name: "Cats"}}, nil
+			}
+			src := t.TempDir()
+			var files []importFile
+			var media []importMedia
+			for i, topic := range []int{5, 6, 0, 9} {
+				name := string(rune('a'+i)) + ".mp4"
+				file := writeImportFile(t, src, name, "video-bytes")
+				files = append(files, file)
+				if !tc.forum {
+					topic = 0
+				}
+				media = append(media, importMedia{MessageID: int64(10 + i), Name: name, Type: "video", Size: file.Size, TopicID: topic})
+			}
+			seedImport(a, src, files, media)
+			if code, body := importReq(t, a, token, "POST", "/api/import/apply", `{"mode":"`+tc.mode+`","matched":true}`); code != 202 {
+				t.Fatalf("apply %d %s", code, body)
+			}
+			if j := waitImport(t, a); j.Applied.Done != len(files) || j.Applied.Failed != 0 {
+				t.Fatalf("applied %+v", j.Applied)
+			}
+			for i, m := range media {
+				want := "Archive chat/" + tc.want[i] + "/" + files[i].Name
+				got, _, _, _, _ := importRow(t, a, m.MessageID)
+				if got.String != want || !a.catalogFileExists(want) {
+					t.Fatalf("path %q, want %q", got.String, want)
+				}
+				if tc.forum && i == 2 && tc.override != "chat_type" {
+					var topicID int
+					var topicName string
+					if err := a.db.Reader.QueryRow(`SELECT topic_id,topic_name FROM downloads WHERE group_id=? AND message_id=?`, archiveGroup, m.MessageID).Scan(&topicID, &topicName); err != nil || topicID != 1 || topicName != "General" {
+						t.Fatalf("General topic: %d %q %v", topicID, topicName, err)
+					}
+				}
+				if _, err := os.Stat(filepath.Join(src, files[i].Name)); tc.mode == importModeMove && !os.IsNotExist(err) || tc.mode == importModeCopy && err != nil {
+					t.Fatalf("source %s: %v", files[i].Name, err)
+				}
+			}
+		})
 	}
 }

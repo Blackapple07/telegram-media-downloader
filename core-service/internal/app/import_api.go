@@ -455,6 +455,23 @@ func (a *App) importHistory(ctx context.Context, accountID, groupID string, prog
 		case <-time.After(importPagePause):
 		}
 	}
+	// Resolve forum metadata while the history session is still open. Keep it
+	// with the scan so a later import can use it even if Telegram is offline.
+	cfg, err := a.config.Load(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	topics := make(map[int]download.Item)
+	for i := range media {
+		m := &media[i]
+		item, ok := topics[m.TopicID]
+		if !ok {
+			item = download.Item{GroupID: groupID}
+			a.applyTopicID(ctx, cfg, &item, int64(m.TopicID), accountID)
+			topics[m.TopicID] = item
+		}
+		m.TopicID, m.TopicName = int(item.TopicID), item.TopicName
+	}
 	return media, dialog.Name, nil
 }
 
@@ -632,6 +649,16 @@ func (a *App) runImportApply(ctx context.Context, mode string, pairs []importPai
 		mediaByID[m.MessageID] = m
 	}
 	a.imports.mu.Unlock()
+	cfg, err := a.config.Load(ctx)
+	if err != nil {
+		a.importFail(err)
+		return
+	}
+	accountID := ""
+	if group := configuredGroups(cfg)[groupID]; group != nil {
+		accountID = toString(group["monitorAccount"])
+	}
+	topics := make(map[int]download.Item)
 	root, err := os.OpenRoot(a.downloadsDir)
 	if err != nil {
 		if mkErr := os.MkdirAll(a.downloadsDir, 0o755); mkErr == nil {
@@ -649,6 +676,19 @@ func (a *App) runImportApply(ctx context.Context, mode string, pairs []importPai
 			return
 		}
 		f, m := files[p.File], mediaByID[p.MessageID]
+		if m.MessageID != 0 {
+			item, ok := topics[m.TopicID]
+			if !ok {
+				item = download.Item{GroupID: groupID}
+				a.applyTopicID(ctx, cfg, &item, int64(m.TopicID), accountID)
+				topics[m.TopicID] = item
+			}
+			m.TopicID = int(item.TopicID)
+			if item.TopicName != "" {
+				m.TopicName = item.TopicName
+			}
+			m.Layout, m.TopicFolder = item.Layout, item.TopicFolder
+		}
 		err := a.importOne(ctx, root, mode, folder, downloadsRel, archiveRel, archiveID, groupID, groupName, f, m)
 		a.importUpdate(func(j *importJob) {
 			switch {
@@ -743,7 +783,11 @@ func (a *App) importOne(ctx context.Context, root *os.Root, mode, folder, downlo
 		archivePath, archiveLoc, archivedAt = path.Join(archiveRel, f.Rel), archiveID, time.Now().Unix()
 		sum, err = fileSHA256(ctx, src)
 	default:
-		rel, sum, settle, err = importPlace(ctx, root, src, srcPath, a.downloadsDir, download.ImportPath(groupName, groupID, m.Type, f.Name), m.MessageID, mode == importModeMove)
+		destination := download.ImportItemPath(download.Item{
+			GroupName: groupName, GroupID: groupID, Type: m.Type, Name: f.Name,
+			TopicID: int64(m.TopicID), TopicName: m.TopicName, Layout: m.Layout, TopicFolder: m.TopicFolder,
+		})
+		rel, sum, settle, err = importPlace(ctx, root, src, srcPath, a.downloadsDir, destination, m.MessageID, mode == importModeMove)
 	}
 	if err != nil {
 		return err
@@ -775,15 +819,15 @@ func (a *App) importOne(ctx context.Context, root *os.Root, mode, folder, downlo
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO downloads(group_id,group_name,message_id,file_name,file_size,file_type,file_path,status,file_hash,
-		telegram_media_kind,telegram_media_id,telegram_media_size,telegram_mime,topic_id,archive_location,archive_path,archived_at)
-		VALUES(?,?,?,?,?,?,?,'completed',?,?,?,?,?,?,?,?,?)
+		telegram_media_kind,telegram_media_id,telegram_media_size,telegram_mime,topic_id,topic_name,archive_location,archive_path,archived_at)
+		VALUES(?,?,?,?,?,?,?,'completed',?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(group_id,message_id) DO UPDATE SET group_name=excluded.group_name,file_name=excluded.file_name,file_size=excluded.file_size,
 		file_type=excluded.file_type,file_path=excluded.file_path,status='completed',file_hash=excluded.file_hash,
 		telegram_media_kind=excluded.telegram_media_kind,telegram_media_id=excluded.telegram_media_id,telegram_media_size=excluded.telegram_media_size,
-		telegram_mime=excluded.telegram_mime,topic_id=excluded.topic_id,archive_location=excluded.archive_location,archive_path=excluded.archive_path,
+		telegram_mime=excluded.telegram_mime,topic_id=excluded.topic_id,topic_name=COALESCE(excluded.topic_name,downloads.topic_name),archive_location=excluded.archive_location,archive_path=excluded.archive_path,
 		archived_at=excluded.archived_at,pending_until=NULL`,
 		groupID, nullIfEmpty(groupName), m.MessageID, name, f.Size, m.Type, storedPath, sum,
-		nullIfEmpty(m.Kind), nullIfEmpty(m.MediaID), telegramSize, nullIfEmpty(m.Mime), topic, archiveLoc, archivePath, archivedAt)
+		nullIfEmpty(m.Kind), nullIfEmpty(m.MediaID), telegramSize, nullIfEmpty(m.Mime), topic, nullIfEmpty(m.TopicName), archiveLoc, archivePath, archivedAt)
 	if err == nil && m.post != nil {
 		err = m.post.store(ctx, tx, groupID, m.MessageID)
 	}

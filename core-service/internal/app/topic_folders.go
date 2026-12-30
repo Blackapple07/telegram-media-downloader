@@ -128,10 +128,14 @@ func (a *App) applyTopicFolder(ctx context.Context, cfg map[string]any, item *do
 	if item == nil || message == nil {
 		return
 	}
+	a.applyTopicID(ctx, cfg, item, int64(telegram.MessageTopicID(message)), accountID)
+}
+
+// applyTopicID also serves imports, which retain only the message topic ID.
+func (a *App) applyTopicID(ctx context.Context, cfg map[string]any, item *download.Item, topicID int64, accountID string) {
 	layout := folderLayout(cfg, item.GroupID)
 	item.Layout = layout
 	topicLayout := layout != download.LayoutChatType
-	topicID := int64(telegram.MessageTopicID(message))
 	if topicID == 0 {
 		if !topicLayout {
 			return

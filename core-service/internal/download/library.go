@@ -441,7 +441,7 @@ func (l *Library) Taken(ctx context.Context, relative string) (bool, error) {
 	return taken, err
 }
 
-func (l *Library) destination(item Item) (string, error) {
+func itemDirectory(item Item) string {
 	folder := "documents"
 	switch item.Type {
 	case "photo":
@@ -472,6 +472,11 @@ func (l *Library) destination(item Item) (string, error) {
 			dir = filepath.Join(group, folder, topic)
 		}
 	}
+	return dir
+}
+
+func (l *Library) destination(item Item) (string, error) {
+	dir := itemDirectory(item)
 	file := ""
 	if item.Template != "" {
 		var folders []string
@@ -818,22 +823,10 @@ func nullBytes(v []byte) any {
 // folder: the same chat and type folders as a download, keeping the file's
 // own name.
 func ImportPath(groupName, groupID, fileType, fileName string) string {
-	group := groupName
-	if strings.TrimSpace(group) == "" {
-		group = groupID
-	}
-	folder := "documents"
-	switch fileType {
-	case "photo":
-		folder = "images"
-	case "video":
-		folder = "videos"
-	case "audio":
-		folder = "audio"
-	case "sticker":
-		folder = "stickers"
-	case "gif":
-		folder = "gifs"
-	}
-	return safeComponent(group) + "/" + folder + "/" + safeComponent(fileName)
+	return ImportItemPath(Item{GroupName: groupName, GroupID: groupID, Type: fileType, Name: fileName})
+}
+
+// ImportItemPath uses the download folder layout while preserving the local filename.
+func ImportItemPath(item Item) string {
+	return filepath.ToSlash(filepath.Join(itemDirectory(item), safeComponent(item.Name)))
 }

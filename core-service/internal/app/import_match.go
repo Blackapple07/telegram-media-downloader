@@ -21,17 +21,20 @@ type importFile struct {
 
 // importMedia is one message with media, read from the chat's history.
 type importMedia struct {
-	MessageID int64  `json:"messageId"`
-	Date      int    `json:"date"`
-	Name      string `json:"name"`
-	Type      string `json:"type"`
-	Kind      string `json:"-"`
-	MediaID   string `json:"-"`
-	Mime      string `json:"-"`
-	Size      int64  `json:"size"`
-	TopicID   int    `json:"topicId,omitempty"`
-	Owned     bool   `json:"-"` // already in the library
-	post      *importPost
+	MessageID   int64  `json:"messageId"`
+	Date        int    `json:"date"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Kind        string `json:"-"`
+	MediaID     string `json:"-"`
+	Mime        string `json:"-"`
+	Size        int64  `json:"size"`
+	TopicID     int    `json:"topicId,omitempty"`
+	TopicName   string `json:"topicName,omitempty"`
+	Layout      string `json:"-"`
+	TopicFolder string `json:"-"`
+	Owned       bool   `json:"-"` // already in the library
+	post        *importPost
 }
 
 // importPost is what an export says about the post of a file.

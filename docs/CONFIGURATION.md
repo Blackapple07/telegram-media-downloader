@@ -50,7 +50,8 @@ can add the topic to the path:
   follows the global setting. The override is saved as `folderLayout` on
   the chat.
 - **Where it applies:** the realtime monitor, history backfill, pasted
-  links and the download fallback of auto-forward.
+  links, the download fallback of auto-forward and copying or moving files
+  from an existing folder import.
 - **Chats without topics** always keep `<chat>/<type>/`.
 - **General topic:** messages in a forum's General topic go to
   `General (1)`.
@@ -266,8 +267,9 @@ to their messages so they join the library and are never downloaded again:
    match*, *Not in the folder* and *Already in library* are listed for
    information.
 5. **Import**, choosing what happens to the files:
-   - *Copy* into the downloads folder (`<chat>/<type>/<name>`; a different
-     file with that name gets the message ID added) — the default;
+   - *Copy* into the downloads folder (using the configured chat and topic
+     folder layout; a different file with that name gets the message ID
+     added) — the default;
    - *Move* into the downloads folder;
    - *Keep them where they are*, offered when the folder is inside the
      downloads folder;
