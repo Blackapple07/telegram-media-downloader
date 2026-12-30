@@ -885,6 +885,13 @@ func importPlace(ctx context.Context, root *os.Root, src *os.File, srcPath, down
 	}
 	try := func(rel string) (string, error) {
 		if move {
+			// A file already in its topic destination only needs registering.
+			// Removing the source after a verified copy would delete that file.
+			if target, err := root.Stat(filepath.FromSlash(rel)); err == nil {
+				if original, err := src.Stat(); err == nil && os.SameFile(original, target) {
+					return sum, nil
+				}
+			}
 			dest := filepath.Join(downloadsDir, filepath.FromSlash(rel))
 			if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
 				if err := root.MkdirAll(filepath.Dir(filepath.FromSlash(rel)), 0o755); err != nil {

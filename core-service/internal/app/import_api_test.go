@@ -270,7 +270,7 @@ func TestImportTopicFolders(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg["download"].(map[string]any)["folderLayout"] = tc.global
+			cfg["download"] = map[string]any{"folderLayout": tc.global}
 			if tc.override != "" {
 				configuredGroups(cfg)[archiveGroup]["folderLayout"] = tc.override
 			}
@@ -320,5 +320,23 @@ func TestImportTopicFolders(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Moving an already sorted file must not remove the catalogued file.
+func TestImportMoveAlreadyInTopicFolder(t *testing.T) {
+	a, _ := archiveTestApp(t, false)
+	root, err := os.OpenRoot(a.downloadsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	f := writeImportFile(t, a.downloadsDir, "Archive chat/Cats (5)/videos/a.mp4", "video-bytes")
+	m := importMedia{MessageID: 10, Name: f.Name, Type: "video", Size: f.Size, TopicID: 5, TopicName: "Cats", Layout: "chat_topic_type"}
+	if err := a.importOne(t.Context(), root, importModeMove, a.downloadsDir, "", "", "", archiveGroup, "Archive chat", f, m); err != nil {
+		t.Fatal(err)
+	}
+	if path, _, _, _, _ := importRow(t, a, m.MessageID); path.String != f.Rel || !a.catalogFileExists(f.Rel) {
+		t.Fatalf("file missing after move: %v", path)
 	}
 }
