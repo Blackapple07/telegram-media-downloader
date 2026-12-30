@@ -337,8 +337,12 @@ before). People are recognised by their name.
 
 ### Message links
 
-*Re-index from disk* adds files it finds on disk to the library. When a
-file's name has no message number (`…_<message id>.<ext>`), its message is
+*Re-index from disk* recursively adds files in the chat folders to the library,
+including both forum topic layouts (`<chat>/<topic>/<type>` and
+`<chat>/<type>/<topic>`). The topic ID and saved name are recovered from
+`<topic name> (<id>)`. Existing entries are recognised by their path and
+missing topic information is filled in. When a file's name has no message
+number (`…_<message id>.<ext>` or `…_<message id>_<random>.<ext>`), its message is
 unknown and the entry gets a placeholder. Such a file has no *Show in
 conversation*, and a backfill does not recognise it, so it would download
 the file again.

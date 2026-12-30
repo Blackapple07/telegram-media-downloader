@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,10 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/botnick/telegram-media-downloader/core-service/internal/download"
 	"github.com/botnick/telegram-media-downloader/core-service/internal/ws"
 )
 
-var reMessageID = regexp.MustCompile(`_(\d+)\.[^.]+$`)
+var reMessageID = regexp.MustCompile(`_(\d+)(?:_[0-9a-fA-F]{32})?\.[^.]+$`)
+var reTopicFolder = regexp.MustCompile(`^(.+) \(([0-9]+)\)$`)
 
 func registerMaintenanceRoutes(mux *http.ServeMux, a *App) {
 	admin := func(h http.HandlerFunc) http.Handler { return a.requireAdmin(http.HandlerFunc(h)) }
@@ -252,8 +255,13 @@ func (a *App) runReindex(ctx context.Context, status map[string]any, started tim
 		for _, raw := range groups {
 			if g, ok := raw.(map[string]any); ok {
 				id, name := strings.TrimSpace(toString(g["id"])), toString(g["name"])
-				if id != "" && name != "" {
+				if id != "" {
+					if name == "" {
+						name = id
+					}
 					groupNames[name], groupIDs[name] = name, id
+					folder := download.GroupFolder(id, name)
+					groupNames[folder], groupIDs[folder] = name, id
 				}
 			}
 		}
@@ -262,7 +270,7 @@ func (a *App) runReindex(ctx context.Context, status map[string]any, started tim
 	entries, _ := os.ReadDir(root)
 	groupDirs := make([]string, 0)
 	for _, entry := range entries {
-		if entry.IsDir() && entry.Name() != ".deleted" && entry.Name() != trashDir {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && entry.Name() != trashDir {
 			groupDirs = append(groupDirs, entry.Name())
 		}
 	}
@@ -277,23 +285,28 @@ func (a *App) runReindex(ctx context.Context, status map[string]any, started tim
 			groupID, groupName = "unknown:"+folder, folder
 		}
 		groupRoot := filepath.Join(root, folder)
-		typeEntries, _ := os.ReadDir(groupRoot)
-		for _, typeEntry := range typeEntries {
-			if !typeEntry.IsDir() {
-				if typeEntry.Type().IsRegular() {
-					a.ingestReindexFile(ctx, filepath.Join(groupRoot, typeEntry.Name()), filepath.Join(folder, typeEntry.Name()), folder, groupID, groupName, &scanned, &added, &skipped, &errorsCount)
-				}
-				continue
+		_ = filepath.WalkDir(groupRoot, func(abs string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				errorsCount++
+				return nil
 			}
-			files, _ := os.ReadDir(filepath.Join(groupRoot, typeEntry.Name()))
-			for _, file := range files {
-				if !file.Type().IsRegular() || strings.HasSuffix(file.Name(), ".part") {
-					continue
+			if abs != groupRoot && strings.HasPrefix(entry.Name(), ".") {
+				if entry.IsDir() {
+					return filepath.SkipDir
 				}
-				rel := filepath.Join(folder, typeEntry.Name(), file.Name())
-				a.ingestReindexFile(ctx, filepath.Join(groupRoot, typeEntry.Name(), file.Name()), rel, folder, groupID, groupName, &scanned, &added, &skipped, &errorsCount)
+				return nil
 			}
-		}
+			if !entry.Type().IsRegular() || strings.HasSuffix(entry.Name(), ".part") {
+				return nil
+			}
+			rel, err := filepath.Rel(root, abs)
+			if err != nil {
+				errorsCount++
+				return nil
+			}
+			a.ingestReindexFile(ctx, abs, rel, folder, groupID, groupName, &scanned, &added, &skipped, &errorsCount)
+			return nil
+		})
 		processed++
 		status["currentGroup"] = groupName
 		progress := map[string]any{"added": added, "currentGroup": groupName, "errors": errorsCount, "groups": totalGroups, "processed": processed, "scanned": scanned, "skipped": skipped, "startedAt": started.UnixMilli(), "stage": "walking", "total": totalGroups}
@@ -341,17 +354,43 @@ func (a *App) ingestReindexFile(ctx context.Context, abs, rel, _ string, groupID
 		*skipped++
 		return
 	}
+	rel = filepath.ToSlash(rel)
 	name := filepath.Base(abs)
 	messageID := reindexMessageID(rel, name)
-	fileType := reindexFileType(filepath.ToSlash(rel))
-	_, err = a.db.Writer.ExecContext(ctx, `INSERT OR IGNORE INTO downloads(group_id,group_name,message_id,file_name,file_size,file_type,file_path,status) VALUES(?,?,?,?,?,?,?,'completed')`, groupID, groupName, messageID, name, st.Size(), fileType, filepath.ToSlash(rel))
+	fileType := reindexFileType(rel)
+	topicID, topicName := reindexTopic(rel)
+	backslash := strings.ReplaceAll(rel, "/", "\\")
+	paths := []any{rel, backslash, "data/downloads/" + rel, `data\downloads\` + backslash}
+	// A path already catalogued may have a real message ID and an arbitrary
+	// filename (e.g. an import). Fill missing topic data for the same chat,
+	// without replacing Telegram metadata or creating a second catalog entry.
+	if topicID > 0 {
+		args := append([]any{topicID, nullIfEmpty(topicName), groupID, topicID}, paths...)
+		_, err = a.db.Writer.ExecContext(ctx, `UPDATE downloads
+			SET topic_id=?, topic_name=COALESCE(NULLIF(topic_name,''),?)
+			WHERE group_id=? AND (COALESCE(topic_id,0)=0 OR topic_id=?)
+			AND (COALESCE(topic_id,0)=0 OR COALESCE(topic_name,'')='')
+			AND file_path IN (?,?,?,?)`, args...)
+		if err != nil {
+			*errorsCount++
+			return
+		}
+	}
+	var topic any
+	if topicID > 0 {
+		topic = topicID
+	}
+	args := append([]any{groupID, groupName, messageID, name, st.Size(), fileType, rel, topic, nullIfEmpty(topicName)}, paths...)
+	result, err := a.db.Writer.ExecContext(ctx, `INSERT OR IGNORE INTO downloads(group_id,group_name,message_id,file_name,file_size,file_type,file_path,topic_id,topic_name,status)
+		SELECT ?,?,?,?,?,?,?,?,?,'completed' WHERE NOT EXISTS (SELECT 1 FROM downloads WHERE file_path IN (?,?,?,?))`, args...)
 	if err != nil {
 		*errorsCount++
 		return
 	}
-	var changes int64
-	_ = a.db.Writer.QueryRowContext(ctx, `SELECT changes()`).Scan(&changes)
-	if changes > 0 {
+	changes, err := result.RowsAffected()
+	if err != nil {
+		*errorsCount++
+	} else if changes > 0 {
 		*added++
 	} else {
 		*skipped++
@@ -372,28 +411,67 @@ func reindexMessageID(rel, name string) int64 {
 	return -n
 }
 
+// reindexTopic recognises both generated forum layouts, even if the
+// current setting differs from the one used when the file was saved.
+func reindexTopic(rel string) (int64, string) {
+	parts := strings.Split(rel, "/")
+	if len(parts) < 4 {
+		return 0, ""
+	}
+	folder := parts[1]
+	if reindexDirectoryType(parts[1]) != "" {
+		folder = parts[2]
+	} else if reindexDirectoryType(parts[2]) == "" {
+		return 0, ""
+	}
+	match := reTopicFolder.FindStringSubmatch(folder)
+	if len(match) != 3 {
+		return 0, ""
+	}
+	id, err := strconv.ParseInt(match[2], 10, 64)
+	if err != nil || id <= 0 {
+		return 0, ""
+	}
+	if match[1] == "Topic" {
+		return id, "" // fallback directory name when Telegram's name was unknown
+	}
+	return id, match[1]
+}
+
+func reindexDirectoryType(dir string) string {
+	switch dir {
+	case "images":
+		return "photo"
+	case "videos":
+		return "video"
+	case "audio":
+		return "audio"
+	case "stickers":
+		return "sticker"
+	case "gifs":
+		return "gif"
+	case "documents", "others":
+		return "document"
+	}
+	return ""
+}
+
 func reindexFileType(rel string) string {
 	parts := strings.Split(rel, "/")
-	if len(parts) >= 2 {
-		switch parts[len(parts)-2] {
-		case "images", "stickers":
-			return "photo"
-		case "videos", "gifs":
-			return "video"
-		case "audio":
-			return "audio"
-		case "documents", "others":
-			return "document"
+	// The first components after the chat are the media type and optional
+	// topic, followed by any filename-template directories.
+	for i := 1; i < len(parts)-1 && i <= 2; i++ {
+		dir := parts[i]
+		if kind := reindexDirectoryType(dir); kind != "" {
+			return kind
 		}
 	}
-	ext := strings.ToLower(filepath.Ext(rel))
-	if strings.Contains(".jpg.jpeg.png.webp.heic.heif.gif", ext) {
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif":
 		return "photo"
-	}
-	if strings.Contains(".mp4.mov.avi.mkv.webm", ext) {
+	case ".mp4", ".mov", ".avi", ".mkv", ".webm":
 		return "video"
-	}
-	if strings.Contains(".mp3.ogg.wav.m4a.opus.flac", ext) {
+	case ".mp3", ".ogg", ".wav", ".m4a", ".opus", ".flac":
 		return "audio"
 	}
 	return "document"
