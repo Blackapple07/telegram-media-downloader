@@ -94,6 +94,7 @@ func TestPersonSeesTheirChatsOnly(t *testing.T) {
 		"/photos/-1.jpg":                                       "Mine",
 		"/api/stats":                                           `"totalFiles":2`,
 		"/api/timeline":                                        `"count":2`,
+		"/api/year?zone=UTC":                                   `"files":2,"from"`,
 		"/api/on-this-day?zone=UTC":                            "Mine1.jpg",
 		"/api/music?ids=3,4":                                   `"3"`,
 		"/api/downloads/1/transcript":                          `"status":"none"`,
@@ -130,7 +131,7 @@ func TestPersonSeesTheirChatsOnly(t *testing.T) {
 
 	// Whatever else the server answers to is closed, also what comes later.
 	listed := map[string]bool{}
-	for _, name := range []string{"downloads", "downloads/all", "downloads/search", "timeline", "on-this-day", "music", "groups", "stats", "auth_check", "version", "version/check", "login", "logout"} {
+	for _, name := range []string{"downloads", "downloads/all", "downloads/search", "timeline", "year", "on-this-day", "music", "groups", "stats", "auth_check", "version", "version/check", "login", "logout"} {
 		listed["/api/"+name] = true
 	}
 	sources, _ := filepath.Glob("*.go")
