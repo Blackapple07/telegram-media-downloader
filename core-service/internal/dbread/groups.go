@@ -65,10 +65,10 @@ func (h *Handler) GroupStats(w http.ResponseWriter, r *http.Request) {
 	}
 	total.ByType = make(map[string]int64)
 	rows, err := db.QueryContext(r.Context(), `
-		SELECT file_type, COUNT(*)
+		SELECT `+SingleDisplayTypeSQL+`, COUNT(*)
 		  FROM downloads
 		 WHERE group_id = ? AND file_path IS NOT NULL AND file_path<>''
-		 GROUP BY file_type
+		 GROUP BY 1
 	`, groupID)
 	if err != nil {
 		h.queryError(w, err, "database group type stats query failed")
@@ -153,7 +153,7 @@ func (h *Handler) GroupFiles(w http.ResponseWriter, r *http.Request) {
 	where := "group_id = ? AND file_path IS NOT NULL AND file_path<>''"
 	args := []any{groupID}
 	if req.Type != "" {
-		where += " AND file_type = ?"
+		where += " AND " + SingleDisplayTypeSQL + " = ?"
 		args = append(args, req.Type)
 	}
 	var out groupFilesResponse
@@ -163,7 +163,7 @@ func (h *Handler) GroupFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := db.QueryContext(r.Context(), `
-		SELECT id, message_id, file_name, file_path, file_type, file_size,
+		SELECT id, message_id, file_name, file_path, `+SingleDisplayTypeSQL+`, file_size,
 		       CAST(created_at AS TEXT), nsfw_score
 		  FROM downloads
 		 WHERE `+where+`

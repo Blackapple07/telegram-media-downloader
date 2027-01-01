@@ -300,7 +300,7 @@ func (a *App) handleThumb(w http.ResponseWriter, r *http.Request) {
 // thumbOf sends the thumbnail of a file; the caller holds mediaMu.
 func (a *App) thumbOf(w http.ResponseWriter, r *http.Request, id int64) {
 	var stored, kind, archLoc, archRel string
-	err := a.db.Reader.QueryRowContext(r.Context(), `SELECT COALESCE(file_path,''), COALESCE(file_type,''), COALESCE(archive_location,''), COALESCE(archive_path,'') FROM downloads WHERE id=?`, id).Scan(&stored, &kind, &archLoc, &archRel)
+	err := a.db.Reader.QueryRowContext(r.Context(), `SELECT COALESCE(file_path,''), COALESCE(`+singleDisplayTypeSQL+`,''), COALESCE(archive_location,''), COALESCE(archive_path,'') FROM downloads WHERE id=?`, id).Scan(&stored, &kind, &archLoc, &archRel)
 	// An archived entry keeps its thumbnail: a cached one is served even
 	// while the drive is disconnected, and a new one is rendered from the
 	// archive copy while it is connected.

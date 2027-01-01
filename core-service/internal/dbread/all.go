@@ -65,7 +65,7 @@ func (h *Handler) AllDownloads(w http.ResponseWriter, r *http.Request) {
 		"images": "photo", "videos": "video", "documents": "document", "audio": "audio",
 	}
 	if fileType := typeMap[req.Type]; req.Type != "" && req.Type != "all" && fileType != "" {
-		where += " AND d.file_type = ?"
+		where += " AND " + DisplayTypeSQL + " = ?"
 		args = append(args, fileType)
 	}
 	if req.PinnedOnly {
@@ -82,7 +82,7 @@ func (h *Handler) AllDownloads(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := db.QueryContext(r.Context(), `
 		SELECT d.id, CAST(d.group_id AS TEXT), d.group_name, d.file_name, d.file_path,
-		       d.file_size, d.file_type, CAST(d.created_at AS TEXT), d.pending_until,
+		       d.file_size, `+DisplayTypeSQL+` AS file_type, CAST(d.created_at AS TEXT), d.pending_until,
 		       d.rescued_at, d.pinned, sb.duration_sec
 		  FROM downloads d
 		  LEFT JOIN seekbar_sprites sb ON sb.download_id = d.id

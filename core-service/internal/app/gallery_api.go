@@ -13,8 +13,13 @@ import (
 	"strings"
 
 	"github.com/botnick/telegram-media-downloader/core-service/internal/auth"
+	"github.com/botnick/telegram-media-downloader/core-service/internal/dbread"
 	"github.com/botnick/telegram-media-downloader/core-service/internal/sight"
 )
+
+const displayTypeSQL = dbread.DisplayTypeSQL
+
+var singleDisplayTypeSQL = dbread.SingleDisplayTypeSQL
 
 func (a *App) handleAPIDownloadsAll(w http.ResponseWriter, r *http.Request) {
 	page, limit := galleryPageLimit(r.URL.Query(), 500, false)
@@ -227,7 +232,7 @@ func (a *App) queryGalleryFiles(r *http.Request, q galleryQuery) ([]map[string]a
 	from := " FROM downloads d LEFT JOIN seekbar_sprites sb ON sb.download_id = d.id"
 	order := "d.created_at DESC, d.id DESC"
 	localColumns := `d.id, CAST(d.group_id AS TEXT) AS group_id, d.group_name, d.file_name,
-        d.file_path, d.file_size, d.file_type, CAST(d.created_at AS TEXT) AS created_at,
+        d.file_path, d.file_size, ` + displayTypeSQL + ` AS file_type, CAST(d.created_at AS TEXT) AS created_at,
         d.pending_until, d.rescued_at, d.pinned, sb.duration_sec, 'self' AS peer_id,
         NULL AS peer_name, d.message_id, NULLIF(d.posted_at,0) AS posted_at, d.caption, d.reactions, d.views, `
 	var total int64
@@ -305,7 +310,7 @@ func (a *App) queryGalleryFiles(r *http.Request, q galleryQuery) ([]map[string]a
 		localColumns = strings.Replace(localColumns, "d.pending_until, d.rescued_at", "NULL AS pending_until, NULL AS rescued_at", 1)
 		localColumns += ", CAST(strftime('%s', d.created_at) AS INTEGER) * 1000 AS sort_ts, " + postedOrder + " * 1000 AS posted_ts"
 		peerColumns := `d.remote_id AS id, d.group_id, d.group_name, d.file_name, d.file_path,
-            d.file_size, d.file_type, d.created_at, NULL AS pending_until, NULL AS rescued_at,
+            d.file_size, ` + displayTypeSQL + ` AS file_type, d.created_at, NULL AS pending_until, NULL AS rescued_at,
             0 AS pinned, NULL AS duration_sec, d.peer_id, p.name AS peer_name, NULL AS message_id,
             NULL AS posted_at, NULL AS caption, NULL AS reactions, NULL AS views, NULL AS shown, CAST(d.created_at AS INTEGER) AS sort_ts, CAST(d.created_at AS INTEGER) AS posted_ts`
 		peerWhere := strings.ReplaceAll(where, "d.pinned = 1", "0 = 1")
@@ -504,7 +509,7 @@ func galleryNarrowing(q galleryQuery) (string, []any) {
 	}
 	kinds := map[string]string{"images": "photo", "videos": "video", "audio": "audio", "documents": "document"}
 	if kind := kinds[q.typeName]; kind != "" {
-		where += " AND d.file_type = ?"
+		where += " AND " + displayTypeSQL + " = ?"
 		args = append(args, kind)
 	}
 	if q.pinnedOnly {
@@ -543,7 +548,7 @@ func galleryNarrowing(q galleryQuery) (string, []any) {
 		args = append(args, q.to)
 	}
 	if q.memories {
-		where += " AND d.file_type IN ('photo','video') AND COALESCE(d.nsfw_score,0) < ? AND COALESCE(d.nsfw_whitelist,0) = 0"
+		where += " AND " + displayTypeSQL + " IN ('photo','video') AND COALESCE(d.nsfw_score,0) < ? AND COALESCE(d.nsfw_whitelist,0) = 0"
 		args = append(args, q.unsafe)
 		if len(q.without) > 0 {
 			raw, _ := json.Marshal(q.without)

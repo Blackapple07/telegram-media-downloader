@@ -128,10 +128,10 @@ func (a *App) unseenCountsByGroup(ctx context.Context) (map[string]*unseenCounts
 	}
 	// The outer bound (the oldest cursor) turns both scans into range
 	// reads of the primary key / archived_at index instead of full scans.
-	rows, err := tx.QueryContext(ctx, `SELECT CAST(d.group_id AS TEXT), COALESCE(d.file_type,''), COUNT(*) FROM downloads d
+	rows, err := tx.QueryContext(ctx, `SELECT CAST(d.group_id AS TEXT), COALESCE(`+displayTypeSQL+`,''), COUNT(*) FROM downloads d
 		LEFT JOIN tgdl_chat_seen s ON s.group_id=d.group_id
 		WHERE d.id>? AND d.id>COALESCE(s.media_seen_id, ?) AND `+unseenFileNew+`
-		GROUP BY d.group_id, d.file_type`, minMedia, baseMedia)
+		GROUP BY 1,2`, minMedia, baseMedia)
 	if err != nil {
 		return nil, cursor, err
 	}

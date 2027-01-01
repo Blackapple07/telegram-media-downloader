@@ -353,12 +353,12 @@ func (a *App) foundPage(ctx context.Context, kind, where string, args []any, fil
 }
 
 func (a *App) foundMessages(ctx context.Context, kind, where string, args []any, limit int, terms []string) ([]foundMessage, error) {
-	rows, err := a.db.Reader.QueryContext(ctx, `SELECT m.at,m.group_id,m.message_id,m.date,m.sender_id,m.sender_name,m.text,m.media_kind,m.media_name,m.deleted,COALESCE(d.id,0),COALESCE(d.file_type,''),m.sort,
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT m.at,m.group_id,m.message_id,m.date,m.sender_id,m.sender_name,m.text,m.media_kind,m.media_name,m.deleted,COALESCE(d.id,0),COALESCE(`+displayTypeSQL+`,''),m.sort,
 			CASE WHEN ? THEN COALESCE((SELECT e.text FROM tgdl_message_edits e WHERE e.group_id=m.group_id AND e.message_id=m.message_id ORDER BY e.id DESC LIMIT 1),'') ELSE '' END
 		FROM (SELECT rowid AS at,`+searchShows[kind].order+` AS sort,group_id,message_id,date,COALESCE(sender_id,'') AS sender_id,COALESCE(NULLIF(sender_name,''),post_author,'') AS sender_name,text,
 			COALESCE(media_kind,'') AS media_kind,COALESCE(media_name,'') AS media_name,deleted_at IS NOT NULL AS deleted
 			FROM tgdl_chat_messages WHERE `+where+` ORDER BY sort DESC, rowid DESC LIMIT ?) m
-		LEFT JOIN downloads d ON d.group_id=m.group_id AND d.message_id=m.message_id AND d.file_path<>'' AND d.file_type IN ('photo','video')
+		LEFT JOIN downloads d ON d.group_id=m.group_id AND d.message_id=m.message_id AND d.file_path<>'' AND `+displayTypeSQL+` IN ('photo','video')
 		ORDER BY m.sort DESC, m.at DESC`, append(append([]any{kind == "edited"}, args...), limit)...)
 	if err != nil {
 		return nil, err
@@ -384,7 +384,7 @@ func (a *App) foundMessages(ctx context.Context, kind, where string, args []any,
 }
 
 func (a *App) foundInFiles(ctx context.Context, f *fileSearch, limit int, terms []string) ([]foundMessage, error) {
-	rows, err := a.db.Reader.QueryContext(ctx, `SELECT t.download_id,d.group_id,d.message_id,t.date,t.text,t.`+f.lines+`,COALESCE(d.file_name,''),COALESCE(d.file_type,''),COALESCE(d.group_name,''),COALESCE(d.file_size,0),
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT t.download_id,d.group_id,d.message_id,t.date,t.text,t.`+f.lines+`,COALESCE(d.file_name,''),COALESCE(`+displayTypeSQL+`,''),COALESCE(d.group_name,''),COALESCE(d.file_size,0),
 			COALESCE(NULLIF(d.file_path,''),d.archive_path,''),COALESCE(m.sender_id,''),COALESCE(NULLIF(m.sender_name,''),m.post_author,''),m.message_id IS NOT NULL,m.deleted_at IS NOT NULL
 		FROM `+f.table+` t JOIN downloads d ON d.id=t.download_id LEFT JOIN tgdl_chat_messages m ON m.group_id=d.group_id AND m.message_id=d.message_id
 		WHERE `+f.where+` ORDER BY t.date DESC, t.download_id DESC LIMIT ?`, append(append([]any{}, f.args...), limit)...)

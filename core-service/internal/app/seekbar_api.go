@@ -130,7 +130,7 @@ var errSeekbarStale = errors.New("download changed while its sprite was built")
 // missing file, a non-video or an unreadable duration return a reason.
 func (a *App) generateSeekbar(ctx context.Context, id int64, set seekbarSettings, overwrite string) (seekbarOutcome, error) {
 	var stored, fileType sql.NullString
-	err := a.db.Reader.QueryRowContext(ctx, `SELECT file_path,file_type FROM downloads WHERE id=?`, id).Scan(&stored, &fileType)
+	err := a.db.Reader.QueryRowContext(ctx, `SELECT file_path,`+singleDisplayTypeSQL+` FROM downloads WHERE id=?`, id).Scan(&stored, &fileType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return seekbarOutcome{skipped: "missing"}, nil
 	}
@@ -331,11 +331,11 @@ func (a *App) seekbarScan(ctx context.Context, groupID string, progress func(map
 	started := time.Now()
 	set := a.seekbarSettings(ctx)
 	overwrite := "if-changed"
-	where := `d.file_type='video' AND d.file_path IS NOT NULL AND s.download_id IS NULL`
+	where := displayTypeSQL + `='video' AND d.file_path IS NOT NULL AND s.download_id IS NULL`
 	args := []any{}
 	if groupID != "" {
 		overwrite = "always"
-		where = `d.file_type='video' AND d.file_path IS NOT NULL AND d.group_id=?`
+		where = displayTypeSQL + `='video' AND d.file_path IS NOT NULL AND d.group_id=?`
 		args = append(args, groupID)
 	}
 	from := ` FROM downloads d LEFT JOIN seekbar_sprites s ON s.download_id=d.id WHERE ` + where
@@ -641,7 +641,7 @@ func (a *App) handleSeekbarRegen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var fileType sql.NullString
-	err = a.db.Reader.QueryRowContext(r.Context(), `SELECT file_type FROM downloads WHERE id=?`, id).Scan(&fileType)
+	err = a.db.Reader.QueryRowContext(r.Context(), `SELECT `+singleDisplayTypeSQL+` FROM downloads WHERE id=?`, id).Scan(&fileType)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeJSONError(w, http.StatusNotFound, "not_found")
 		return
@@ -679,7 +679,7 @@ func (a *App) seekbarCounts(ctx context.Context) (count, size, videos int64, err
 	err = a.db.Reader.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM seekbar_sprites),
 		(SELECT COALESCE(SUM(bytes),0) FROM seekbar_sprites),
-		(SELECT COUNT(*) FROM downloads WHERE file_type='video' AND file_path IS NOT NULL)`).Scan(&count, &size, &videos)
+		(SELECT COUNT(*) FROM downloads WHERE `+singleDisplayTypeSQL+`='video' AND file_path IS NOT NULL)`).Scan(&count, &size, &videos)
 	return
 }
 

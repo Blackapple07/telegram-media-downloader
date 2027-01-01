@@ -88,7 +88,7 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := db.QueryContext(r.Context(), `
 		SELECT d.id, CAST(d.group_id AS TEXT), d.group_name, d.file_name, d.file_path,
-		       d.file_size, d.file_type, CAST(d.created_at AS TEXT), d.pending_until,
+		       d.file_size, `+DisplayTypeSQL+` AS file_type, CAST(d.created_at AS TEXT), d.pending_until,
 		       d.rescued_at, d.pinned, sb.duration_sec
 		  FROM downloads d
 		  LEFT JOIN seekbar_sprites sb ON sb.download_id = d.id
@@ -129,7 +129,7 @@ func (h *Handler) searchFTS(r *http.Request, db *sql.DB, ftsQuery, where string,
 	}
 	rows, err := db.QueryContext(r.Context(), `
 		SELECT d.id, CAST(d.group_id AS TEXT), d.group_name, d.file_name, d.file_path,
-		       d.file_size, d.file_type, CAST(d.created_at AS TEXT), d.pending_until,
+		       d.file_size, `+DisplayTypeSQL+` AS file_type, CAST(d.created_at AS TEXT), d.pending_until,
 		       d.rescued_at, d.pinned, sb.duration_sec
 		  FROM downloads d
 		  LEFT JOIN seekbar_sprites sb ON sb.download_id = d.id
@@ -156,7 +156,7 @@ func searchNarrowing(req searchRequest) (string, []any) {
 	}
 	typeMap := map[string]string{"images": "photo", "videos": "video", "documents": "document", "audio": "audio"}
 	if mapped, ok := typeMap[req.Type]; ok {
-		parts = append(parts, "d.file_type = ?")
+		parts = append(parts, DisplayTypeSQL+" = ?")
 		args = append(args, mapped)
 	}
 	if req.PinnedOnly {

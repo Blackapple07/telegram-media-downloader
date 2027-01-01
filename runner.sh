@@ -89,4 +89,8 @@ if [ ! -x "$SERVER_BIN" ]; then
 fi
 TGDL_DATA_DIR=${TGDL_DATA_DIR:-$PROJECT_DIR/data}
 export TGDL_DATA_DIR
+# Homebrew's standard FFmpeg may lack the WebP encoder used for thumbnails.
+if [ -z "${FFMPEG_PATH:-}" ] && [ -x /opt/homebrew/opt/ffmpeg-full/bin/ffmpeg ]; then
+    export FFMPEG_PATH=/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg
+fi
 exec "$SERVER_BIN" "$@"

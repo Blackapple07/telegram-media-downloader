@@ -316,7 +316,7 @@ func (a *App) handleAPIGroupStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	byType := map[string]int64{}
-	rows, _ := a.db.Reader.QueryContext(r.Context(), `SELECT file_type, COUNT(*) FROM downloads WHERE group_id = ? GROUP BY file_type`, groupID)
+	rows, _ := a.db.Reader.QueryContext(r.Context(), `SELECT `+singleDisplayTypeSQL+`, COUNT(*) FROM downloads WHERE group_id = ? GROUP BY 1`, groupID)
 	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -343,19 +343,19 @@ func (a *App) handleAPIGroupFiles(w http.ResponseWriter, r *http.Request) {
 	args := []any{groupID}
 	switch r.URL.Query().Get("type") {
 	case "photo", "video", "audio", "document":
-		where += " AND file_type = ?"
+		where += " AND " + singleDisplayTypeSQL + " = ?"
 		args = append(args, r.URL.Query().Get("type"))
 	case "images":
-		where += " AND file_type = 'photo'"
+		where += " AND " + singleDisplayTypeSQL + " = 'photo'"
 	case "videos":
-		where += " AND file_type = 'video'"
+		where += " AND " + singleDisplayTypeSQL + " = 'video'"
 	}
 	var total int64
 	if err := a.db.Reader.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM downloads WHERE `+where, args...).Scan(&total); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database group files count failed")
 		return
 	}
-	rows, err := a.db.Reader.QueryContext(r.Context(), `SELECT id, message_id, file_name, file_path, file_type, file_size, CAST(created_at AS TEXT), nsfw_score FROM downloads WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	rows, err := a.db.Reader.QueryContext(r.Context(), `SELECT id, message_id, file_name, file_path, `+singleDisplayTypeSQL+`, file_size, CAST(created_at AS TEXT), nsfw_score FROM downloads WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database group files query failed")
 		return

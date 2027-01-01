@@ -504,6 +504,8 @@ function _classifyFile(file) {
     ) {
         return 'audio';
     }
+    // Telegram animations and files sent as documents can also be MP4 videos.
+    if (ext === 'mp4') return 'video';
     if (ext === 'pdf') return 'pdf';
     if (['md', 'markdown', 'mdown', 'mkd'].includes(ext)) return 'markdown';
     if (['txt', 'log', 'csv', 'tsv', 'ini', 'conf', 'env', 'toml'].includes(ext)) return 'text';

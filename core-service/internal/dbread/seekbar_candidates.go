@@ -48,10 +48,10 @@ func (h *Handler) SeekbarCandidates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := db.QueryContext(r.Context(), `
-		SELECT d.id, d.file_path, d.file_type, d.file_size, d.file_name
+		SELECT d.id, d.file_path, `+DisplayTypeSQL+`, d.file_size, d.file_name
 		  FROM downloads d
 		  LEFT JOIN seekbar_sprites s ON s.download_id = d.id
-		 WHERE d.file_type = 'video'
+		 WHERE `+DisplayTypeSQL+` = 'video'
 		   AND d.file_path IS NOT NULL
 		   AND s.download_id IS NULL
 		   AND d.id < ?

@@ -30,7 +30,7 @@ func (h *Handler) SeekbarStats(w http.ResponseWriter, r *http.Request) {
 		), video_stats AS (
 			SELECT COUNT(*) AS total_videos
 			  FROM downloads
-			 WHERE file_type = 'video' AND file_path IS NOT NULL
+			 WHERE `+SingleDisplayTypeSQL+` = 'video' AND file_path IS NOT NULL
 		)
 		SELECT sprite_stats.count, sprite_stats.bytes, video_stats.total_videos
 		  FROM sprite_stats CROSS JOIN video_stats

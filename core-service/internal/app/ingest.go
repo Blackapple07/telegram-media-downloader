@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/botnick/telegram-media-downloader/core-service/internal/download"
 	"github.com/botnick/telegram-media-downloader/core-service/internal/engine"
@@ -218,7 +219,7 @@ func (a *App) ingestTelegramWithForward(ctx context.Context, message *tg.Message
 	}
 	payload := map[string]any{"key": item.GroupID + "_" + strconv.FormatInt(item.MessageID, 10), "groupId": item.GroupID, "groupName": item.GroupName, "messageId": item.MessageID, "fileName": item.Name, "filePath": record.Path, "fileSize": item.Identity.Size, "mediaType": item.Type, "deduped": record.Reused, "addedAt": nil, "accountId": accountID, "accountName": nil}
 	a.hub.Broadcast(ws.Event{Type: "download_complete", Payload: payload})
-	if attachment.Type == "video" {
+	if attachment.Type == "video" || (attachment.Type == "gif" && strings.HasSuffix(strings.ToLower(record.Path), ".mp4")) {
 		// History backfill yields to live downloads in the sprite queue.
 		a.enqueueSeekbar(record.ID, engine.Origin(ctx) != "history")
 	}

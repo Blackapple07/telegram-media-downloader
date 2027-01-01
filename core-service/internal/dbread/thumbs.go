@@ -67,7 +67,7 @@ func (h *Handler) ThumbsList(w http.ResponseWriter, r *http.Request) {
 		placeholders[i] = "?"
 		args = append(args, typ)
 	}
-	where := "file_type IN (" + strings.Join(placeholders, ",") + ") AND file_path IS NOT NULL"
+	where := SingleDisplayTypeSQL + " IN (" + strings.Join(placeholders, ",") + ") AND file_path IS NOT NULL"
 	if cursor > 0 {
 		where += " AND id < ?"
 		args = append(args, cursor)
@@ -88,7 +88,7 @@ func (h *Handler) ThumbsList(w http.ResponseWriter, r *http.Request) {
 		out.Total = &total
 	}
 	rows, err := db.QueryContext(r.Context(), `
-		SELECT id, file_name, file_type, file_size, file_path, CAST(created_at AS TEXT)
+		SELECT id, file_name, `+SingleDisplayTypeSQL+`, file_size, file_path, CAST(created_at AS TEXT)
 		  FROM downloads
 		 WHERE `+where+`
 		 ORDER BY id DESC

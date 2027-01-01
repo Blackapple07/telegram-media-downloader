@@ -270,7 +270,7 @@ func (a *App) attachArchiveDetails(ctx context.Context, groupID string, list []a
 			replies[v.ReplyTo] = true
 		}
 	}
-	rows, err := a.db.Reader.QueryContext(ctx, `SELECT id,message_id,COALESCE(file_name,''),COALESCE(file_path,archive_path,''),COALESCE(file_type,''),COALESCE(file_size,0),COALESCE(group_name,''),
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT id,message_id,COALESCE(file_name,''),COALESCE(file_path,archive_path,''),COALESCE(`+singleDisplayTypeSQL+`,''),COALESCE(file_size,0),COALESCE(group_name,''),
 		CASE WHEN file_path IS NOT NULL AND file_path<>'' THEN '' WHEN archive_location IS NOT NULL THEN 'archived' ELSE 'missing' END
 		FROM downloads WHERE group_id=? AND message_id IN (`+strings.Join(marks, ",")+`) ORDER BY id`, ids...)
 	if err != nil {

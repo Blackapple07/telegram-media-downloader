@@ -56,7 +56,7 @@ func (a *App) yearOfFiles(ctx context.Context, year int, zone *time.Location) (t
 	from, to := yearBounds(year, zone)
 	theirs, args := onlyTheirs(ctx, "d.group_id")
 	kinds = map[string]*yearSum{}
-	rows, err := a.db.Reader.QueryContext(ctx, `SELECT `+postedOrder+`/`+strconv.Itoa(yearSlot)+` AS slot,COALESCE(d.file_type,''),COUNT(*),COALESCE(SUM(d.file_size),0)
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT `+postedOrder+`/`+strconv.Itoa(yearSlot)+` AS slot,COALESCE(`+displayTypeSQL+`,''),COUNT(*),COALESCE(SUM(d.file_size),0)
 		FROM downloads d WHERE `+postedOrder+`>=? AND `+postedOrder+`<?`+theirs+` GROUP BY 1,2`, append([]any{from, to}, args...)...)
 	if err != nil {
 		return

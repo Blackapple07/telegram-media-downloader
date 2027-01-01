@@ -65,7 +65,7 @@ func (a *App) thumbRows(ctx context.Context, kind string) ([]thumbRow, error) {
 	for i, typ := range types {
 		placeholders[i], args[i] = "?", typ
 	}
-	rows, err := a.db.Reader.QueryContext(ctx, `SELECT id,file_path,file_type FROM downloads WHERE file_path IS NOT NULL AND file_type IN (`+strings.Join(placeholders, ",")+`) ORDER BY id DESC`, args...)
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT id,file_path,`+singleDisplayTypeSQL+` FROM downloads WHERE file_path IS NOT NULL AND `+singleDisplayTypeSQL+` IN (`+strings.Join(placeholders, ",")+`) ORDER BY id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
