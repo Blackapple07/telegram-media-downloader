@@ -19,6 +19,8 @@ import (
 )
 
 func registerDedupRoutes(mux *http.ServeMux, a *App) {
+	mux.Handle("GET /api/maintenance/dedup/groups", a.requireAdmin(http.HandlerFunc(a.handleDedupGroups)))
+	mux.Handle("POST /api/maintenance/dedup/external", a.requireAdmin(http.HandlerFunc(a.handleDedupExternal)))
 	mux.Handle("GET /api/maintenance/dedup/stats", a.requireAdmin(http.HandlerFunc(a.handleDedupStats)))
 	mux.Handle("GET /api/maintenance/dedup/sets", a.requireAdmin(http.HandlerFunc(a.handleDedupSets)))
 	mux.Handle("GET /api/maintenance/dedup/status", a.requireAdmin(http.HandlerFunc(a.handleDedupStatus)))
@@ -33,11 +35,21 @@ func dedupIdleStatus(kind string) map[string]any {
 }
 
 func (a *App) handleDedupStats(w http.ResponseWriter, r *http.Request) {
+	scope, scopeErr := readDedupScope(r)
+	if scopeErr != nil {
+		writeJSONError(w, 400, scopeErr.Error())
+		return
+	}
+
+	filter, args := scope.filter()
 	var total, hashed, missing int64
-	_ = a.db.Reader.QueryRowContext(r.Context(), `SELECT COUNT(*), COALESCE(SUM(file_hash IS NOT NULL),0), COALESCE(SUM(file_hash IS NULL AND file_path IS NOT NULL AND COALESCE(file_size,0)>0),0) FROM downloads`).Scan(&total, &hashed, &missing)
+	if err := a.db.Reader.QueryRowContext(r.Context(), `SELECT COUNT(*), COALESCE(SUM(file_hash IS NOT NULL),0), COALESCE(SUM(file_hash IS NULL AND file_path IS NOT NULL AND COALESCE(file_size,0)>0),0) FROM downloads WHERE 1=1`+filter, args...).Scan(&total, &hashed, &missing); err != nil {
+		writeJSONError(w, 500, "Cannot read duplicate stats")
+		return
+	}
 	a.dedupMu.Lock()
 	var last any
-	if len(a.dedupLastScan) > 0 {
+	if a.dedupLastScan["scopeKey"] == scope.key() {
 		last = cloneConfigValue(a.dedupLastScan)
 	}
 	a.dedupMu.Unlock()
@@ -45,7 +57,13 @@ func (a *App) handleDedupStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleDedupSets(w http.ResponseWriter, r *http.Request) {
-	sets, err := a.loadDedupSets(r.Context())
+	scope, scopeErr := readDedupScope(r)
+	if scopeErr != nil {
+		writeJSONError(w, 400, scopeErr.Error())
+		return
+	}
+
+	sets, err := a.loadDedupSets(r.Context(), scope)
 	if err != nil {
 		writeJSONError(w, 500, "dedup query failed")
 		return
@@ -53,8 +71,9 @@ func (a *App) handleDedupSets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"duplicateSets": sets})
 }
 
-func (a *App) loadDedupSets(ctx context.Context) ([]map[string]any, error) {
-	rows, err := a.db.Reader.QueryContext(ctx, `SELECT file_hash, id, group_id, group_name, file_name, file_path, file_size, file_type, CAST(created_at AS TEXT) FROM downloads WHERE file_hash IS NOT NULL ORDER BY file_hash ASC, created_at ASC, id ASC`)
+func (a *App) loadDedupSets(ctx context.Context, scope dedupScope) ([]map[string]any, error) {
+	filter, args := scope.filter()
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT file_hash, id, group_id, group_name, file_name, file_path, file_size, file_type, CAST(created_at AS TEXT), COALESCE(topic_id,0), COALESCE(topic_name,'') FROM downloads WHERE file_hash IS NOT NULL`+filter+` ORDER BY file_hash ASC, created_at ASC, id ASC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -69,14 +88,24 @@ func (a *App) loadDedupSets(ctx context.Context) ([]map[string]any, error) {
 		var hash string
 		var id int64
 		var gid, gname, name, path, kind, created sql.NullString
+		var topic int64
+		var title string
 		var size sql.NullInt64
-		if rows.Scan(&hash, &id, &gid, &gname, &name, &path, &size, &kind, &created) != nil {
-			continue
+		if err := rows.Scan(&hash, &id, &gid, &gname, &name, &path, &size, &kind, &created, &topic, &title); err != nil {
+			rows.Close()
+			return nil, err
 		}
-		g := groups[hash]
+		key := hash
+		if scope.mode == "group" || scope.mode == "topic" {
+			key += ":" + gid.String
+		}
+		if scope.mode == "topic" {
+			key += ":" + strconv.FormatInt(topic, 10)
+		}
+		g := groups[key]
 		if g == nil {
 			g = &group{hash: hash, paths: map[string]bool{}}
-			groups[hash] = g
+			groups[key] = g
 		}
 		if g.paths[path.String] {
 			continue
@@ -85,9 +114,12 @@ func (a *App) loadDedupSets(ctx context.Context) ([]map[string]any, error) {
 		if size.Valid && size.Int64 > g.size {
 			g.size = size.Int64
 		}
-		g.files = append(g.files, map[string]any{"id": id, "groupId": nullString(gid), "groupName": nullString(gname), "fileName": nullString(name), "filePath": nullString(path), "fileSize": nullInt(size), "fileType": nullString(kind), "createdAt": nullString(created)})
+		g.files = append(g.files, map[string]any{"topicId": topic, "topicName": title, "id": id, "groupId": nullString(gid), "groupName": nullString(gname), "fileName": nullString(name), "filePath": nullString(path), "fileSize": nullInt(size), "fileType": nullString(kind), "createdAt": nullString(created)})
 	}
 	rows.Close()
+	if rows.Err() != nil {
+		return nil, rows.Err()
+	}
 	list := make([]*group, 0, len(groups))
 	for _, g := range groups {
 		if len(g.files) > 1 {
@@ -97,6 +129,9 @@ func (a *App) loadDedupSets(ctx context.Context) ([]map[string]any, error) {
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].size != list[j].size {
 			return list[i].size > list[j].size
+		}
+		if list[i].hash == list[j].hash {
+			return list[i].files[0]["id"].(int64) < list[j].files[0]["id"].(int64)
 		}
 		return list[i].hash < list[j].hash
 	})
@@ -134,7 +169,13 @@ func (a *App) handleDedupScanStop(w http.ResponseWriter, _ *http.Request) {
 // reports the duplicate sets. It reads whole files, so it runs in the
 // background: the dashboard follows dedup_progress / dedup_done and
 // GET /dedup/status, and a request cut by a proxy no longer stops the scan.
-func (a *App) handleDedupScan(w http.ResponseWriter, _ *http.Request) {
+func (a *App) handleDedupScan(w http.ResponseWriter, r *http.Request) {
+	scope, scopeErr := readDedupScope(r)
+	if scopeErr != nil {
+		writeJSONError(w, 400, scopeErr.Error())
+		return
+	}
+
 	started := time.Now()
 	a.dedupMu.Lock()
 	if a.dedupClosed || a.dedupScanCancel != nil {
@@ -160,7 +201,7 @@ func (a *App) handleDedupScan(w http.ResponseWriter, _ *http.Request) {
 			a.dedupScanCancel = nil
 			a.dedupMu.Unlock()
 		}()
-		a.runDedupScan(ctx, started, status)
+		a.runDedupScan(ctx, started, status, scope)
 	}()
 	writeJSON(w, 200, map[string]any{"started": true, "success": true})
 }
@@ -178,8 +219,9 @@ func (c contextReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-func (a *App) runDedupScan(ctx context.Context, started time.Time, status map[string]any) {
-	rows, err := a.db.Reader.QueryContext(ctx, `SELECT id,file_path FROM downloads WHERE file_hash IS NULL AND file_path IS NOT NULL ORDER BY id ASC`)
+func (a *App) runDedupScan(ctx context.Context, started time.Time, status map[string]any, scope dedupScope) {
+	filter, args := scope.filter()
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT id,file_path FROM downloads WHERE file_hash IS NULL AND file_path IS NOT NULL`+filter+` ORDER BY id ASC`, args...)
 	if err != nil {
 		a.dedupMu.Lock()
 		status["running"], status["stage"], status["error"] = false, "error", "dedup scan failed"
@@ -233,7 +275,7 @@ func (a *App) runDedupScan(ctx context.Context, started time.Time, status map[st
 		}
 	}
 	aborted := ctx.Err() != nil
-	sets, _ := a.loadDedupSets(context.WithoutCancel(ctx))
+	sets, _ := a.loadDedupSets(context.WithoutCancel(ctx), scope)
 	extra := 0
 	reclaim := int64(0)
 	for _, s := range sets {
@@ -246,7 +288,7 @@ func (a *App) runDedupScan(ctx context.Context, started time.Time, status map[st
 	finished := time.Now()
 	result := map[string]any{"aborted": aborted, "errored": errored, "hashed": hashed, "scanned": processed, "duplicateSets": sets}
 	a.dedupMu.Lock()
-	a.dedupLastScan = map[string]any{"duplicateSets": len(sets), "extraCopies": extra, "finishedAt": finished.UnixMilli(), "hashed": hashed, "reclaimableBytes": reclaim, "scanned": len(candidates)}
+	a.dedupLastScan = map[string]any{"scopeKey": scope.key(), "duplicateSets": len(sets), "extraCopies": extra, "finishedAt": finished.UnixMilli(), "hashed": hashed, "reclaimableBytes": reclaim, "scanned": len(candidates)}
 	status["running"] = false
 	status["stage"] = "done"
 	status["finishedAt"] = finished.UnixMilli()
@@ -265,6 +307,12 @@ func (a *App) runDedupScan(ctx context.Context, started time.Time, status map[st
 }
 
 func (a *App) handleDedupDelete(w http.ResponseWriter, r *http.Request) {
+	scope, scopeErr := readDedupScope(r)
+	if scopeErr != nil {
+		writeJSONError(w, 400, scopeErr.Error())
+		return
+	}
+
 	var rawBody map[string]any
 	if err := decodeBody(w, r, &rawBody); err != nil {
 		return
@@ -315,13 +363,25 @@ func (a *App) handleDedupDelete(w http.ResponseWriter, r *http.Request) {
 		a.dedupMu.Unlock()
 	}()
 	started := time.Now()
+	if scope.mode != "" {
+		if err := a.mediaWritable(r.Context()); err != nil {
+			writeJSONError(w, 409, "Storage unavailable")
+			return
+		}
+		if err := a.checkDedupSelection(r.Context(), scope, seen); err != nil {
+			writeJSONError(w, 409, err.Error())
+			return
+		}
+	}
 	paths := []string{}
 	totalBytes := int64(0)
 	for _, id := range ids {
 		var p string
 		var n sql.NullInt64
 		if a.db.Reader.QueryRowContext(r.Context(), "SELECT file_path,file_size FROM downloads WHERE id=?", id).Scan(&p, &n) == nil {
-			paths = append(paths, p)
+			if scope.mode == "" {
+				paths = append(paths, p)
+			}
 			if n.Valid {
 				totalBytes += n.Int64
 			}

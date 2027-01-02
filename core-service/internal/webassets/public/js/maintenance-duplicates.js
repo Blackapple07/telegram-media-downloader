@@ -15,6 +15,7 @@
 //   - Verify-files-on-disk button — surfaces the integrity sweep next to
 //     dedup so users don't have to hunt for it on the Settings page.
 
+import { initScope, scopedUrl, maintenanceUrl } from './dedup-scope.js';
 import { deleteNote } from './trash.js';
 import { ws } from './ws.js';
 import { api } from './api.js';
@@ -64,7 +65,9 @@ function _formatRelative(unixMs) {
 // / reindex / verify so the numbers stay honest.
 async function _refreshStats() {
     try {
-        const s = await api.get('/api/maintenance/dedup/stats');
+        const url = scopedUrl('stats');
+        const s = await api.get(url);
+        if (url !== scopedUrl('stats')) return;
         if (!s || typeof s !== 'object') return;
         const totalEl = $('dup-stat-total');
         const hashedEl = $('dup-stat-hashed');
@@ -155,8 +158,10 @@ function _renderRow(file, set) {
                  onerror="this.style.display='none'">
             <div class="min-w-0 flex-1">
                 <div class="text-sm text-tg-text truncate font-medium">${escapeHtml(file.fileName || '(unnamed)')}</div>
+                <div class="text-xs text-tg-textSecondary break-all" dir="auto">${escapeHtml(file.filePath || '')}</div>
                 <div class="text-[11px] text-tg-textSecondary truncate flex items-center gap-1.5 flex-wrap">
                     <span class="inline-flex items-center gap-1"><i class="ri-folder-3-line"></i>${escapeHtml(file.groupName || file.groupId || '—')}</span>
+                    ${file.topicId ? '<span> · '+escapeHtml(file.topicName || String(file.topicId))+'</span>' : ''}
                     ${sizeStr ? `<span class="text-tg-textSecondary/60">·</span><span class="tabular-nums">${escapeHtml(sizeStr)}</span>` : ''}
                     <span class="text-tg-textSecondary/60">·</span><span>${escapeHtml(when)}</span>
                 </div>
@@ -421,7 +426,7 @@ function _setScanUi(running, opts = {}) {
 async function _runScan() {
     _setScanUi(true);
     try {
-        const r = await api.post('/api/maintenance/dedup/scan', {});
+        const r = await api.post(scopedUrl('scan'), {});
         if (r?.error) {
             showToast(r.error, 'error');
             _setScanUi(false);
@@ -474,23 +479,28 @@ async function _stopScan() {
 // last completed result if any. Also hydrates the bulk-delete + reindex
 // + verify trackers so a job started on one client disables the buttons
 // on this tab until it finishes.
+let resultVersion = 0;
+async function refreshSets() {
+    const current = ++resultVersion;
+    try {
+        const res = await api.get(scopedUrl('sets'));
+        if (current !== resultVersion) return null;
+        _renderSets(res.duplicateSets);
+        $('dup-empty').textContent = i18nT('dedup.scope.none');
+        return _sets;
+    } catch (e) {
+        if (current === resultVersion) showToast(e.message, 'error');
+        return null;
+    }
+}
+
 async function _recoverScanState() {
     try {
         const r = await api.get('/api/maintenance/dedup/status');
         if (r?.running) {
             _setScanUi(true);
-        } else if (r?.result?.duplicateSets) {
-            // Last run finished with results — show them and check if it
-            // was a partial run so the Resume label appears.
-            const wasAborted = !!r.result.aborted;
-            _setScanUi(false, { resume: wasAborted });
-            _renderSets(r.result.duplicateSets);
         } else {
-            // No result in server memory (fresh start): rebuild the list
-            // from the hashes a previous scan stored instead of showing
-            // an empty page until the next full scan.
-            const s = await api.get('/api/maintenance/dedup/sets');
-            if (s?.duplicateSets?.length) _renderSets(s.duplicateSets);
+            _setScanUi(false, {resume: !!r?.result?.aborted});
         }
     } catch {
         /* non-fatal */
@@ -557,9 +567,11 @@ function _setVerifyUi(running) {
 }
 
 async function _runVerify() {
+    const url = await maintenanceUrl('files/verify');
+    if (!url) return;
     _setVerifyUi(true);
     try {
-        const r = await api.post('/api/maintenance/files/verify', {});
+        const r = await api.post(url, {});
         if (r?.error && !r?.started) throw new Error(r.error);
     } catch (e) {
         if (e?.data?.code === 'ALREADY_RUNNING') {
@@ -611,13 +623,19 @@ async function _deleteSelected() {
     const root = $('page-maintenance-duplicates');
     if (!root) return;
     const ids = [...root.querySelectorAll('.dup-del:checked')].map((el) => Number(el.dataset.id));
+    const selected = new Set(ids);
+    if (_sets.some(set => set.files.every(f => selected.has(f.id)))) {
+        showToast(i18nT('dedup.scope.keep'), 'error');
+        return;
+    }
     if (!ids.length) {
         showToast(i18nT('maintenance.dedup.nothing', 'Nothing selected'), 'info');
         return;
     }
+    const deleteUrl = scopedUrl('delete');
     const ok = await confirmSheet({
         title: i18nT('maintenance.dedup.confirm_title', 'Delete duplicate files?'),
-        message: deleteNote(
+        message: $('dup-chosen').textContent + ' · ' + $('dup-scope').selectedOptions[0].text + '\n' + deleteNote(
             ids.length,
             i18nTf(
                 'maintenance.dedup.confirm_body',
@@ -635,7 +653,7 @@ async function _deleteSelected() {
     // through `dedup_delete_progress`.
     _setDeleteUi(true);
     try {
-        const r = await api.post('/api/maintenance/dedup/delete', { ids });
+        const r = await api.post(deleteUrl, { ids }, {timeoutMs:3600000});
         if (!r?.started && !r?.success) throw new Error('Failed to start');
     } catch (e) {
         if (e?.data?.code === 'ALREADY_RUNNING') {
@@ -654,6 +672,8 @@ async function _deleteSelected() {
 }
 
 async function _runReindex() {
+    const url = await maintenanceUrl('reindex');
+    if (!url) return;
     const btn = $('dup-reindex-btn');
     const status = $('dup-reindex-status');
     const progress = $('dup-reindex-progress');
@@ -667,10 +687,10 @@ async function _runReindex() {
     if (bar) bar.style.width = '0%';
     if (status) status.textContent = '';
     try {
-        await api.post('/api/maintenance/reindex', {});
+        await api.post(url, {});
         // Result lands over WS — handler re-enables the button when done.
     } catch (e) {
-        const msg = e?.data?.error || e.message || 'Failed';
+        const msg = e?.data?.code === 'NO_GROUP_FOLDER' ? i18nT('dedup.scope.unmapped') : e?.data?.error || e.message || 'Failed';
         showToast(msg, 'error');
         if (btn) btn.disabled = false;
         if (labelSpan) {
@@ -769,22 +789,8 @@ function _wireWs() {
         // "Resume scan" to make that clear to the operator.
         const wasAborted = !!m?.aborted;
         _setScanUi(false, { resume: wasAborted });
-        // The WS done payload no longer includes the full duplicateSets
-        // array (it can be megabytes on large libraries). Pull the sets
-        // from the status endpoint which reads the tracker's in-memory
-        // result directly.
-        let sets = Array.isArray(m?.duplicateSets) ? m.duplicateSets : [];
-        if (!sets.length) {
-            try {
-                const status = await api.get('/api/maintenance/dedup/status');
-                if (status?.result?.duplicateSets) {
-                    sets = status.result.duplicateSets;
-                }
-            } catch {}
-        }
-        if (sets.length) {
-            _renderSets(sets);
-        }
+        const sets = await refreshSets();
+        if (!sets) return;
         if (wasAborted) {
             showToast(
                 i18nTf(
@@ -842,7 +848,7 @@ function _wireWs() {
         );
         _refreshStats();
         try {
-            await _runScan();
+            await refreshSets();
         } catch {}
     });
 
@@ -880,7 +886,11 @@ function _wireWs() {
             );
             return;
         }
-        const removed = m?.removed ?? m?.dropped ?? 0;
+        if (m?.skipped) {
+            showToast(i18nT('dedup.scope.skippedVerify'), 'error');
+            return;
+        }
+        const removed = m?.pruned ?? m?.removed ?? m?.dropped ?? 0;
         showToast(
             i18nTf(
                 'maintenance.duplicates.verify.done',
@@ -890,6 +900,7 @@ function _wireWs() {
             'success',
         );
         _refreshStats();
+        refreshSets();
     });
 
     ws.on('reindex_progress', (m) => {
@@ -945,6 +956,7 @@ function _wireWs() {
         // the panel reflect that immediately so the operator sees the
         // "Awaiting hash" number jump and knows the next Scan will work.
         _refreshStats();
+        refreshSets();
     });
 }
 
@@ -1019,9 +1031,10 @@ async function _bulkDeleteAll(keep) {
         return;
     }
     const label = keep === 'newest' ? 'newest' : 'oldest';
+    const deleteUrl = scopedUrl('delete');
     const ok = await confirmSheet({
         title: i18nT('maintenance.dedup.confirm_title', 'Delete duplicate files?'),
-        message: `${i18nTf(
+        message: $('dup-chosen').textContent + ' · ' + $('dup-scope').selectedOptions[0].text + '\n' + `${i18nTf(
             'maintenance.dedup.bulk_delete_body',
             { n: ids.length, keep: label },
             `Delete ${ids.length} file(s), keeping the ${label} copy in each set?`,
@@ -1036,7 +1049,7 @@ async function _bulkDeleteAll(keep) {
     if (!ok) return;
     _setDeleteUi(true);
     try {
-        const r = await api.post('/api/maintenance/dedup/delete', { ids });
+        const r = await api.post(deleteUrl, { ids }, {timeoutMs:3600000});
         if (!r?.started && !r?.success) throw new Error('Failed to start');
     } catch (e) {
         if (e?.data?.code === 'ALREADY_RUNNING') {
@@ -1089,9 +1102,9 @@ export function init() {
             list.addEventListener('click', (e) => {
                 const btn = e.target.closest('[data-keep]');
                 if (!btn) return;
-                const hash = btn.dataset.hash;
+                const index = Number(btn.closest('[data-set-idx]').dataset.setIdx);
                 const keep = btn.dataset.keep;
-                const set = _sets.find((s) => s.hash === hash);
+                const set = _sets[index];
                 if (!set) return;
                 const sortedAsc = [...set.files].sort((a, b) => _createdAtMs(a) - _createdAtMs(b));
                 const keepId = (keep === 'newest' ? sortedAsc[sortedAsc.length - 1] : sortedAsc[0])
@@ -1114,6 +1127,15 @@ export function init() {
     // Always re-hydrate state on (re-)entry — covers the close-tab,
     // start-on-mobile-pop-on-pc, and tab-revisit-mid-scan flows. State
     // lives on the server, the front-end is just a renderer.
+    const update = () => {
+        ++_renderToken;
+        _renderSets([]);
+        refreshSets();
+        _refreshStats();
+    };
+    const fromChat = initScope(update);
+    update();
     _recoverScanState();
     initSimilar();
+    if (fromChat) document.querySelector('[data-dup-mode="exact"]')?.click();
 }

@@ -24,7 +24,8 @@ function detect() {
 async function load(lang) {
     const read = async (name) => {
         try {
-            const res = await fetch(`/locales/${encodeURIComponent(name)}.json`);
+            // Match the version of the JS bundle, including after a dashboard update.
+            const res = await fetch(`/locales/${encodeURIComponent(name)}.json${new URL(import.meta.url).search}`, { cache: 'no-cache' });
             if (!res.ok) throw new Error('not found');
             return await res.json();
         } catch {

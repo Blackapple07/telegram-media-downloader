@@ -1252,6 +1252,9 @@ ${dashboardSectionHtml(g)}
                 <div class="cd-subheading"><i class="ri-folder-download-line" aria-hidden="true"></i>${escapeHtml(i18nT('import.entry.title', 'Files you already have'))}</div>
                 <p class="cd-help">${escapeHtml(i18nT('import.entry.help', 'Downloaded this chat with another app before? Import that folder: files are matched to their messages and are not downloaded again.'))}</p>
                 <div class="cd-actions">
+                    <button type="button" class="tg-btn-secondary cd-action" data-cd-dedup>
+                        <i class="ri-file-copy-2-line" aria-hidden="true"></i><span>${escapeHtml(i18nT('maintenance.duplicates.title', 'Find duplicate files'))}</span>
+                    </button>
                     <button type="button" class="tg-btn-secondary cd-action" data-cd-import>
                         <i class="ri-folder-download-line" aria-hidden="true"></i><span>${escapeHtml(i18nT('import.entry.button', 'Import a folder'))}</span>
                     </button>
@@ -2076,6 +2079,7 @@ function onClick(e) {
     if (t.closest('[data-cd-back]')) return goBack();
     if (t.closest('[data-cd-gallery]')) return openGallery();
     if (t.closest('[data-cd-messages]')) return void navigate(`#/messages/${encodeURIComponent(cur.id)}`);
+    if (t.closest('[data-cd-dedup]')) return void navigate(`#/settings/tools/library/duplicates?groupId=${encodeURIComponent(cur.id)}`);
     if (t.closest('[data-cd-import]')) return void navigate(`#/import/${encodeURIComponent(cur.id)}`);
     if (t.closest('#group-backfill-btn')) return void openBackfill();
     if (t.closest('[data-cd-telegram]')) return void navigate(`#/telegram/${encodeURIComponent(cur.id)}`);

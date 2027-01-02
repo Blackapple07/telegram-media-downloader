@@ -4,7 +4,7 @@
  *   - Pre-cache the static app shell on install so the dashboard opens
  *     instantly (and offline) once installed.
  *   - Network-first for navigation / HTML so deploys reflect on next load.
- *   - Cache-first for hashed/static assets (icons, locales, /js, /css) with
+ *   - Cache-first for hashed/static assets (icons, /css) with
  *     a background revalidation.
  *   - Bypass everything dynamic / authenticated: /api, /files, /photos,
  *     /metrics, /ws and any non-GET request. We never want a stale auth
@@ -16,7 +16,7 @@
 // Bump on every meaningful release. The activate handler clears any cache
 // whose key doesn't match the current pair, so old shell + asset caches
 // get evicted automatically when this string changes.
-const VERSION = 'v377001';
+const VERSION = 'v377001-dedup3';
 const SHELL_CACHE = `tgdl-shell-${VERSION}`;
 const ASSET_CACHE = `tgdl-assets-${VERSION}`;
 
@@ -156,16 +156,16 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // /js/ — network-first. JS modules ship app behaviour; a stale .js
+    // JS modules and their translations — network-first. JS modules ship app behaviour; a stale .js
     // outliving a deploy is the worst kind of cache bug ("works on my
     // machine, broken on every other browser"). Bytes are tiny so we
     // pay almost no latency hit. Cache is only the offline fallback.
-    if (url.pathname.startsWith('/js/')) {
+    if (url.pathname.startsWith('/js/') || url.pathname.startsWith('/locales/')) {
         event.respondWith(
             (async () => {
                 const cache = await caches.open(ASSET_CACHE);
                 try {
-                    const fresh = await fetch(req);
+                    const fresh = await fetch(req, { cache: 'no-cache' });
                     if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
                     return fresh;
                 } catch {
@@ -177,7 +177,7 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // Other static assets (css/locales/icons) — cache-first with
+    // Other static assets (css/icons) — cache-first with
     // background revalidation. These rarely change between deploys and
     // benefit from the offline-first behaviour.
     if (isStaticAsset(url)) {

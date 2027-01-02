@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -117,7 +118,109 @@ func (a *App) handleFilesVerifyStats(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"lastRun": last})
 }
 
+// An invalid selection must never fall back to a library-wide operation.
+func maintenanceGroups(r *http.Request) ([]string, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	ids := q["groupId"]
+	if err != nil || q.Get("selected") == "1" && len(ids) == 0 {
+		return nil, errors.New("Invalid group selection")
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return nil, errors.New("Empty group ID")
+		}
+	}
+	return ids, nil
+}
+
+type reindexOwner struct{ id, name string }
+
+// Files discovered on disk don't have a chat ID. Use both configured names
+// and previous paths, but never guess if a root belongs to multiple chats.
+func (a *App) selectedRoots(ctx context.Context, ids []string) (map[string]reindexOwner, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	config, err := a.config.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	owners := map[string]reindexOwner{}
+	conflicts := map[string]bool{}
+	add := func(dir, id, name string) {
+		if dir == "" || id == "" {
+			return
+		}
+		if prev, ok := owners[dir]; ok {
+			if prev.id != id {
+				conflicts[dir] = true
+			}
+			return
+		}
+		owners[dir] = reindexOwner{id, name}
+	}
+	for id, g := range configuredGroups(config) {
+		name := toString(g["name"])
+		if name == "" {
+			name = id
+		}
+		add(download.GroupFolder(id, name), id, name)
+		add(name, id, name)
+	}
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT group_id,COALESCE(group_name,group_id),file_path FROM downloads WHERE file_path<>''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, stored string
+		if err := rows.Scan(&id, &name, &stored); err != nil {
+			return nil, err
+		}
+		if rel, ok := catalogRel(stored); ok {
+			if dir, _, ok := strings.Cut(filepath.ToSlash(rel), "/"); ok && dir != "_clusterref" {
+				add(dir, id, name)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(a.downloadsDir)
+	if err != nil {
+		return nil, err
+	}
+	wanted := map[string]bool{}
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	roots := map[string]reindexOwner{}
+	for _, entry := range entries {
+		dir := entry.Name()
+		if !entry.IsDir() || strings.HasPrefix(dir, ".") || dir == trashDir || conflicts[dir] {
+			continue
+		}
+		owner := owners[dir]
+		if _, ok := wanted[owner.id]; ok {
+			roots[dir] = owner
+			wanted[owner.id] = false
+		}
+	}
+	for _, missing := range wanted {
+		if missing {
+			return nil, errors.New("No unambiguous download folder for the selected chat")
+		}
+	}
+	return roots, nil
+}
+
 func (a *App) handleFilesVerify(w http.ResponseWriter, r *http.Request) {
+	groups, err := maintenanceGroups(r)
+	if err != nil {
+		writeJSONError(w, 400, err.Error())
+		return
+	}
+
 	a.maintenanceMu.Lock()
 	if a.filesVerifyStatus["running"] == true || a.filesSweeping.Load() {
 		a.maintenanceMu.Unlock()
@@ -131,7 +234,7 @@ func (a *App) handleFilesVerify(w http.ResponseWriter, r *http.Request) {
 	status["attempts"], status["running"], status["stage"], status["startedAt"] = attempts+1, true, "scanning", started.UnixMilli()
 	a.filesVerifyStatus = cloneConfigValue(status).(map[string]any)
 	a.maintenanceMu.Unlock()
-	if !a.launchMaintenance(func() { a.runFilesVerify(status, started, successes) }) {
+	if !a.launchMaintenance(func() { a.runFilesVerify(status, started, successes, groups...) }) {
 		writeJSONError(w, http.StatusServiceUnavailable, "server is stopping")
 		return
 	}
@@ -141,7 +244,7 @@ func (a *App) handleFilesVerify(w http.ResponseWriter, r *http.Request) {
 // runFilesVerify is the manual run of the integrity sweep: unlike the
 // periodic pass it prunes even when most of the library looks missing,
 // because an operator asked for it.
-func (a *App) runFilesVerify(status map[string]any, started time.Time, previousSuccesses int) {
+func (a *App) runFilesVerify(status map[string]any, started time.Time, previousSuccesses int, groups ...string) {
 	var lastPush time.Time
 	progress := func(processed, total int, stage string, r integrityResult) {
 		p := map[string]any{"processed": processed, "pruned": r.Pruned, "scanned": r.Scanned, "sizeFixed": r.SizeFixed, "stage": stage, "total": total}
@@ -154,7 +257,7 @@ func (a *App) runFilesVerify(status map[string]any, started time.Time, previousS
 			a.hub.Broadcast(ws.Event{Type: "files_verify_progress", Flat: true, Payload: p})
 		}
 	}
-	res, err := a.sweepIntegrity(a.ctx, false, progress)
+	res, err := a.sweepIntegrity(a.ctx, false, progress, groups...)
 	if err == nil && res.Reason == "already_running" {
 		err = errors.New("a file verification is already running")
 	}
@@ -211,8 +314,19 @@ func (a *App) handleReindexStats(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *App) handleReindex(w http.ResponseWriter, r *http.Request) {
+	groups, err := maintenanceGroups(r)
+	if err != nil {
+		writeJSONError(w, 400, err.Error())
+		return
+	}
+
 	if a.purgePending() {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": errPurgePending.Error(), "code": "PURGE_IN_PROGRESS"})
+		return
+	}
+	roots, err := a.selectedRoots(r.Context(), groups)
+	if err != nil {
+		writeJSON(w, 409, map[string]any{"error": "Cannot identify a unique folder for each selected chat", "code": "NO_GROUP_FOLDER"})
 		return
 	}
 	a.maintenanceMu.Lock()
@@ -228,7 +342,7 @@ func (a *App) handleReindex(w http.ResponseWriter, r *http.Request) {
 	status["attempts"], status["running"], status["stage"], status["startedAt"] = attempts+1, true, "walking", started.UnixMilli()
 	a.reindexStatus = cloneConfigValue(status).(map[string]any)
 	a.maintenanceMu.Unlock()
-	if !a.launchMaintenance(func() { a.runReindex(a.ctx, status, started, successes) }) {
+	if !a.launchMaintenance(func() { a.runReindexScoped(a.ctx, status, started, successes, roots) }) {
 		writeJSONError(w, http.StatusServiceUnavailable, "server is stopping")
 		return
 	}
@@ -236,6 +350,9 @@ func (a *App) handleReindex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) runReindex(ctx context.Context, status map[string]any, started time.Time, previousSuccesses int) {
+	a.runReindexScoped(ctx, status, started, previousSuccesses, nil)
+}
+func (a *App) runReindexScoped(ctx context.Context, status map[string]any, started time.Time, previousSuccesses int, roots map[string]reindexOwner) {
 	a.mediaMu.RLock()
 	defer a.mediaMu.RUnlock()
 	if err := a.mediaWritable(ctx); err != nil {
@@ -271,6 +388,13 @@ func (a *App) runReindex(ctx context.Context, status map[string]any, started tim
 	groupDirs := make([]string, 0)
 	for _, entry := range entries {
 		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && entry.Name() != trashDir {
+			if roots != nil {
+				owner, ok := roots[entry.Name()]
+				if !ok {
+					continue
+				}
+				groupIDs[entry.Name()], groupNames[entry.Name()] = owner.id, owner.name
+			}
 			groupDirs = append(groupDirs, entry.Name())
 		}
 	}

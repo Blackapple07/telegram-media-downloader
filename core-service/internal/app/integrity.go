@@ -116,7 +116,9 @@ func (a *App) integrityBatchSize(ctx context.Context) int {
 
 // sweepIntegrity runs one pass. A concurrent pass (manual or automatic)
 // makes it return skipped; the caller decides whether that is an error.
-func (a *App) sweepIntegrity(ctx context.Context, auto bool, progress integrityProgress) (integrityResult, error) {
+func (a *App) sweepIntegrity(ctx context.Context, auto bool, progress integrityProgress, groups ...string) (integrityResult, error) {
+	scope := dedupScope{groups: groups}
+	filter, args := scope.filter()
 	var result integrityResult
 	if !a.filesSweeping.CompareAndSwap(false, true) {
 		result.Skipped, result.Reason = true, "already_running"
@@ -138,7 +140,7 @@ func (a *App) sweepIntegrity(ctx context.Context, auto bool, progress integrityP
 		return result, nil
 	}
 	var total int
-	if err := a.db.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM downloads WHERE file_path IS NOT NULL`).Scan(&total); err != nil {
+	if err := a.db.Reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM downloads WHERE file_path IS NOT NULL`+filter, args...).Scan(&total); err != nil {
 		return result, err
 	}
 	result.Scanned = total
@@ -155,7 +157,7 @@ func (a *App) sweepIntegrity(ctx context.Context, auto bool, progress integrityP
 	// window, and no statement stays open while files are stat'ed.
 	before := int64(math.MaxInt64)
 	for {
-		page, err := a.integrityPage(ctx, before, batch)
+		page, err := a.integrityPage(ctx, before, batch, scope)
 		if err != nil {
 			return result, err
 		}
@@ -258,8 +260,9 @@ func (a *App) sweepIntegrity(ctx context.Context, auto bool, progress integrityP
 	return result, nil
 }
 
-func (a *App) integrityPage(ctx context.Context, before int64, limit int) ([]integrityRow, error) {
-	rows, err := a.db.Reader.QueryContext(ctx, `SELECT id,file_path,file_size FROM downloads WHERE file_path IS NOT NULL AND id<? ORDER BY id DESC LIMIT ?`, before, limit)
+func (a *App) integrityPage(ctx context.Context, before int64, limit int, scope dedupScope) ([]integrityRow, error) {
+	filter, args := scope.filter()
+	rows, err := a.db.Reader.QueryContext(ctx, `SELECT id,file_path,file_size FROM downloads WHERE file_path IS NOT NULL `+filter+` AND id<? ORDER BY id DESC LIMIT ?`, append(args, before, limit)...)
 	if err != nil {
 		return nil, err
 	}
